@@ -82,8 +82,16 @@ export interface BalanceEditor {
 
 const linkKey = (l: AccountLink) => `${l.kind}:${l.id}`;
 
-/** 줄의 금액. 비어 있으면 0 이 아니라 '없음' — 적지 않은 구획을 0원으로 넘겨짚지 않는다. */
-const amountOf = (r: BalanceRow): number | null => (r.text.trim() === '' ? null : parseAmountToMinor(r.text));
+/**
+ * 숫자 · 쉼표 · 공백 · ₩ · 원 · 앞의 − 만 받는다. `parseAmountToMinor` 는 다른 글자를 조용히 버려
+ * `465400S` 를 465,400 으로 읽었다 — 오타가 그대로 잔고가 되지 않게 여기서 먼저 막는다.
+ */
+const AMOUNT_TEXT = /^\s*[-−]?\s*₩?\s*[0-9][0-9,\s]*\s*원?\s*$/;
+const wellFormed = (r: BalanceRow) => AMOUNT_TEXT.test(r.text);
+
+/** 줄의 금액. 비어 있거나 숫자가 아닌 글자가 섞이면 '없음' — 0원이나 글자를 뺀 값으로 넘겨짚지 않는다. */
+const amountOf = (r: BalanceRow): number | null =>
+  (r.text.trim() === '' || !wellFormed(r) ? null : parseAmountToMinor(r.text.replace('−', '-')));
 
 /**
  * 줄을 만든다. 순서는 생활비(시작일 순) → 세이브 → 끝났거나 보관 · 삭제된 구획에 묶인 잔고 → 그 외 잔고.
@@ -187,10 +195,13 @@ export function useBalanceEditor(
   // 아직 적은 적 없는 구획을 비워 두면 없는 줄로 본다 — 모든 구획이 따로 돈을 갖고 있지는 않다.
   // 이미 있는 계좌는 비울 수 없다(비우면 그 잔고가 합에서 빠진다). 따로 없으면 0 을 적는다.
   const live = rows.filter((r) => r.accountId !== null || r.text.trim() !== '');
-  const bad = live.filter((r) => amountOf(r) === null);
-  const problem = bad.length > 0
-    ? `${bad.map((r) => r.label).join(' · ')}의 금액을 적어 주세요${bad.some((r) => r.accountId) ? ' (따로 없으면 0)' : ''}.`
-    : rows.length > 0 && live.length === 0 ? '잔고를 한 곳 이상 적어 주세요.' : null;
+  const typo = live.filter((r) => r.text.trim() !== '' && !wellFormed(r));
+  const bad = live.filter((r) => r.text.trim() === '');
+  const problem = typo.length > 0
+    ? `${typo.map((r) => r.label).join(' · ')}의 금액에 숫자가 아닌 글자가 있습니다 (${typo.map((r) => r.text.trim()).join(' · ')}).`
+    : bad.length > 0
+      ? `${bad.map((r) => r.label).join(' · ')}의 금액을 적어 주세요${bad.some((r) => r.accountId) ? ' (따로 없으면 0)' : ''}.`
+      : rows.length > 0 && live.length === 0 ? '잔고를 한 곳 이상 적어 주세요.' : null;
   const total = problem ? null : live.reduce((t, r) => t + (amountOf(r) ?? 0), 0);
 
   const toggleReflected = (id: string) => setReflected((cur) => {

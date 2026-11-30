@@ -367,6 +367,22 @@ describe('구획마다 잔고 적기', () => {
     expect(saved).toHaveLength(0);
   });
 
+  it('금액에 숫자가 아닌 글자가 섞이면 저장하지 않고 짚는다 — 글자를 버리고 읽지 않는다', () => {
+    const saved: Account[] = [];
+    mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01',
+      onSaveAccount: (a) => saved.push(a), budgets: [budget()] });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    fireEvent.change(screen.getByLabelText('꿀단지 금액'), { target: { value: '465400S' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('꿀단지의 금액에 숫자가 아닌 글자가 있습니다 (465400S)');
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(screen.getByLabelText('잔고 합계 없음')).toBeInTheDocument();
+    // 쉼표 · ₩ · 원은 받는다.
+    fireEvent.change(screen.getByLabelText('꿀단지 금액'), { target: { value: '₩ 465,400원' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('잔고 합계 1,465,400원')).toBeInTheDocument();
+    expect(saved).toHaveLength(0);
+  });
+
   it('구획이 없고 계좌가 하나면 지금처럼 금액 한 칸이다', () => {
     mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01', onSaveAccount: () => {} });
     fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
