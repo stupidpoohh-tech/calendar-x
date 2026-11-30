@@ -46,9 +46,11 @@ describe('카드 — 가용 한도와 확인 잔고', () => {
   it('큰 숫자를 눌러도 잔고 편집이 열리지 않는다 — 고치는 자리는 확인 잔고 줄', () => {
     const card = mount();
     fireEvent.click(within(card).getByLabelText(/^생활비 외 가용/));
-    expect(within(card).queryByLabelText('잔고 금액')).toBeNull();
+    expect(within(card).queryByLabelText('그 외 잔고 금액')).toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: /^잔고 고치기/ }));
-    expect(within(card).getByLabelText('잔고 금액')).toBeInTheDocument();
+    // 생활비가 있으면 구획마다 한 줄이다 — 생활비 · 그 외 잔고.
+    expect(within(card).getByLabelText('생활비 금액')).toBeInTheDocument();
+    expect(within(card).getByLabelText('그 외 잔고 금액')).toBeInTheDocument();
   });
 
   it('B — 잔고 밖 생활비 지출 40,000: 확인 250,000 · 오늘 예상 210,000 · 가용 50,000', () => {

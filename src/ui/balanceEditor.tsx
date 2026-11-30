@@ -10,26 +10,42 @@
  * 어떤 숫자를 눌러 편집을 여는지는 카드가 정한다.
  */
 import { useRef, useState, type KeyboardEvent } from 'react';
+import { activeReserves, budgetEnded, budgetState, reserveRemaining } from '../domain/budget';
 import { DEFAULT_CURRENCY } from '../domain/constants';
 import { fmtDayShort, todayISO as domainToday } from '../domain/date';
 import { uid } from '../domain/entry';
 import { formatAmount, formatSigned, minorToInput, parseAmountToMinor } from '../domain/money';
 import { reflectableOn } from '../domain/ledger';
 import { settle, summarize, type Settlement } from '../domain/tide';
-import type { Account, Entry } from '../domain/types';
+import type { Account, AccountLink, Budget, Entry, Reserve } from '../domain/types';
 import { useDialog } from './Dialog';
 import { Icon } from './Icon';
 import { isComposingEnter } from './ime';
 
+/** 구획에 묶이지 않은 돈의 줄 이름. */
+export const OTHER_BALANCE = '그 외 잔고';
+
 /**
- * 편집 줄 하나 — 통장(계좌) 하나. 이미 있는 계좌면 `accountId` 가 있고, 새로 더한 줄이면 null 이다.
- * 이름과 금액을 글자 그대로 들고 있다가 저장할 때 읽는다.
+ * 편집 줄 하나 — 잔고를 적는 구획 하나(생활비 · 세이브 하나, 또는 그 외 잔고). 저장하면 계좌 하나가 된다.
+ * 이미 있는 계좌면 `accountId` 가 있고, 아직 적은 적 없는 구획이면 null 이다.
  */
 export interface BalanceRow {
   key: string;
   accountId: string | null;
-  name: string;
+  /** 가리키는 구획. null 이면 그 외 잔고(또는 예전에 이름으로 적은 통장). */
+  link: AccountLink | null;
+  /** 화면에 적는 이름. 구획이면 그 구획의 지금 이름이다 — 사용자가 따로 적지 않는다. */
+  label: string;
+  /** 구획 쪽 참고 숫자(예: '남음 419,100'). 잔고가 아니다. */
+  hint: string | null;
   text: string;
+}
+
+/** 잔고 줄을 구획에서 만들 때 쓰는 자료. 없으면 계좌만으로 줄을 만든다(예전과 같다). */
+export interface BalanceDivisions {
+  budgets: readonly Budget[];
+  reserves: readonly Reserve[];
+  reserveUsage: ReadonlyMap<string, number>;
 }
 
 export interface BalanceEditor {
@@ -38,15 +54,11 @@ export interface BalanceEditor {
   accounts: readonly Account[];
   editing: boolean;
   /**
-   * 통장마다 한 줄. 세이브 · 준비금 · 생활비 통장처럼 돈이 나뉘어 있으면 줄마다 적고, 합계는 화면이 더한다 —
-   * 예전에는 계좌 하나를 골라 고쳤고, 통장이 여럿이면 사람이 합계를 내 한 칸에 적었다.
+   * 구획마다 한 줄 — 진행 중인 생활비 · 보관하지 않은 세이브, 그리고 맨 아래 그 외 잔고. 줄마다 그 돈이 지금
+   * 얼마 있는지 적고 합계는 화면이 더한다. 예전에는 통장 이름을 손으로 적었다(사용자 지적 — 이미 나눠 둔 구획이 있다).
    */
   rows: readonly BalanceRow[];
   setRowText: (key: string, s: string) => void;
-  setRowName: (key: string, s: string) => void;
-  addRow: () => void;
-  /** 새로 더한 줄만 뺄 수 있다. 이미 있는 통장은 0 으로 적는다(지우면 그 통장의 기록이 사라진다). */
-  removeRow: (key: string) => void;
   /** 줄 금액의 합. 하나라도 금액을 읽을 수 없으면 null. */
   total: number | null;
   /** 저장하지 못하는 이유(금액을 읽을 수 없는 줄). 없으면 null. */
@@ -68,12 +80,62 @@ export interface BalanceEditor {
   setAllReflected: (on: boolean) => void;
 }
 
-const rowOf = (a: Account): BalanceRow => ({
-  key: a.id, accountId: a.id, name: a.name, text: minorToInput(a.balanceMinor, a.currency),
-});
+const linkKey = (l: AccountLink) => `${l.kind}:${l.id}`;
 
-/** 줄의 금액. 비어 있으면 0 이 아니라 '없음' — 적지 않은 통장을 0원으로 넘겨짚지 않는다. */
+/** 줄의 금액. 비어 있으면 0 이 아니라 '없음' — 적지 않은 구획을 0원으로 넘겨짚지 않는다. */
 const amountOf = (r: BalanceRow): number | null => (r.text.trim() === '' ? null : parseAmountToMinor(r.text));
+
+/**
+ * 줄을 만든다. 순서는 생활비(시작일 순) → 세이브 → 끝났거나 보관 · 삭제된 구획에 묶인 잔고 → 그 외 잔고.
+ * 계좌는 하나도 빠뜨리지 않는다 — 줄이 없는 계좌는 저장에서도 빠져 확인 잔고가 조용히 바뀐다.
+ */
+export function balanceRowsOf(
+  accounts: readonly Account[], entries: readonly Entry[], today: string, divisions?: BalanceDivisions,
+): BalanceRow[] {
+  const byLink = new Map<string, Account>();
+  for (const a of accounts) if (a.link && !byLink.has(linkKey(a.link))) byLink.set(linkKey(a.link), a);
+  const used = new Set<string>();
+  const rowFor = (link: AccountLink, label: string, hint: string | null): BalanceRow => {
+    const a = byLink.get(linkKey(link));
+    if (a) used.add(a.id);
+    return {
+      key: a?.id ?? `${link.kind}-${link.id}`, accountId: a?.id ?? null, link, label, hint,
+      text: a ? minorToInput(a.balanceMinor, a.currency) : '',
+    };
+  };
+  const rows: BalanceRow[] = [];
+  if (divisions) {
+    const live = [...divisions.budgets].filter((b) => !budgetEnded(b, today))
+      .sort((x, y) => x.startDate.localeCompare(y.startDate));
+    for (const b of live) {
+      const st = budgetState(b, entries, undefined, { accounts, today });
+      const hint = st.overspentMinor > 0 ? `초과 ${formatAmount(st.overspentMinor)}` : `남음 ${formatAmount(st.remainingMinor)}`;
+      rows.push(rowFor({ kind: 'budget', id: b.id }, b.name.trim() || '생활비', `생활비 · ${hint}`));
+    }
+    for (const r of activeReserves(divisions.reserves)) {
+      const usedMinor = divisions.reserveUsage.get(r.id) ?? 0;
+      const hint = usedMinor > 0 || r.periodStart
+        ? `남음 ${formatAmount(reserveRemaining(r, divisions.reserveUsage))} / ${formatAmount(r.amountMinor)}`
+        : `확보 ${formatAmount(r.amountMinor)}`;
+      rows.push(rowFor({ kind: 'reserve', id: r.id }, r.name.trim() || '세이브', `세이브 · ${hint}`));
+    }
+  }
+  const rest = accounts.filter((a) => !used.has(a.id));
+  // 구획에 묶였지만 그 구획이 지금 목록에 없는 잔고(끝난 생활비 · 보관한 세이브 등). 돈은 아직 있을 수 있다.
+  for (const a of rest.filter((x) => x.link)) {
+    rows.push({ key: a.id, accountId: a.id, link: a.link ?? null, label: a.name, hint: '끝났거나 보관한 구획', text: minorToInput(a.balanceMinor, a.currency) });
+  }
+  const loose = rest.filter((x) => !x.link);
+  // 묶이지 않은 계좌 가운데 첫째가 그 외 잔고다(예전의 '주계좌'). 나머지는 예전에 이름으로 적은 통장 — 이름 그대로 둔다.
+  const [other, ...named] = loose;
+  for (const a of named) {
+    rows.push({ key: a.id, accountId: a.id, link: null, label: a.name, hint: null, text: minorToInput(a.balanceMinor, a.currency) });
+  }
+  rows.push(other
+    ? { key: other.id, accountId: other.id, link: null, label: OTHER_BALANCE, hint: null, text: minorToInput(other.balanceMinor, other.currency) }
+    : { key: uid(), accountId: null, link: null, label: OTHER_BALANCE, hint: null, text: '' });
+  return rows;
+}
 
 export function useBalanceEditor(
   accounts: readonly Account[],
@@ -83,14 +145,16 @@ export function useBalanceEditor(
   coveredFrom?: string | null,
   /** 오늘. 자정을 넘긴 뒤 저장해도 어제 날짜로 적히지 않도록 위에서 받는다. */
   todayISO?: string,
+  /** 생활비 · 세이브. 있으면 줄을 구획마다 만든다. */
+  divisions?: BalanceDivisions,
 ): BalanceEditor {
   /*
-    편집은 **통장 전부를 한 번에** 한다 — 줄마다 그 통장의 잔고를 적고, 저장하면 모든 통장이 같은 날 · 같은
-    시각으로 적힌다. 정산은 줄의 합(새 총액)을 그 구간의 예정과 견준다. 같은 날 함께 적으므로 "통장마다 적은
+    편집은 **잔고 전부를 한 번에** 한다 — 구획마다 그 돈이 지금 얼마 있는지 적고, 저장하면 모든 계좌가 같은 날 ·
+    같은 시각으로 적힌다. 정산은 줄의 합(새 총액)을 그 구간의 예정과 견준다. 같은 날 함께 적으므로 "계좌마다 적은
     날이 달라 차액을 못 낸다"(`Settlement.reason === 'accounts'`)가 이 저장 뒤로는 생기지 않는다.
 
-    더 예전에는 합계를 보여 주면서 저장은 첫 계좌에만 해, 계좌가 둘이면 적은 금액이 첫 계좌로 몰려 이중으로
-    세어졌다. 지금은 통장마다 제 줄의 금액만 들어간다.
+    구획에 묶인 계좌는 그 구획을 가리키기만 한다(`Account.link`). 생활비 예산 · 세이브 확보액은 그대로이고, 확인
+    잔고는 모든 계좌의 합이다 — 어느 줄에 적든 합이 같으면 계산이 같다.
   */
   const primary = accounts[0] ?? null;
   const [editing, setEditing] = useState(false);
@@ -99,7 +163,7 @@ export function useBalanceEditor(
   const dialog = useDialog();
   const dayNow = todayISO ?? domainToday();
 
-  // 오늘 거래 가운데 어느 통장에든 들어 있을 수 있는 것 — 통장마다 고를 수 있는 것을 합친다(겹치면 한 번).
+  // 오늘 거래 가운데 어느 계좌에든 들어 있을 수 있는 것 — 계좌마다 고를 수 있는 것을 합친다(겹치면 한 번).
   const seenCand = new Set<string>();
   const candidates = accounts.flatMap((a) => reflectableOn(a, accounts, entries, dayNow))
     .filter((e) => (seenCand.has(e.id) ? false : (seenCand.add(e.id), true)));
@@ -112,24 +176,21 @@ export function useBalanceEditor(
   };
 
   const start = () => {
-    setRows(accounts.length > 0 ? accounts.map(rowOf) : [{ key: uid(), accountId: null, name: '주계좌', text: '' }]);
+    setRows(balanceRowsOf(accounts, entries, dayNow, divisions));
     setReflected(initialReflected());
     setEditing(true);
   };
 
-  const patchRow = (key: string, patch: Partial<BalanceRow>) =>
-    setRows((cur) => cur.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-  const setRowText = (key: string, text: string) => patchRow(key, { text });
-  const setRowName = (key: string, name: string) => patchRow(key, { name });
-  const addRow = () => setRows((cur) => [...cur, { key: uid(), accountId: null, name: '', text: '' }]);
-  const removeRow = (key: string) => setRows((cur) => cur.filter((r) => r.key !== key || r.accountId !== null));
+  const setRowText = (key: string, text: string) =>
+    setRows((cur) => cur.map((r) => (r.key === key ? { ...r, text } : r)));
 
-  // 새로 더한 줄인데 이름도 금액도 비었으면 없는 줄로 본다(눌러만 두고 안 쓴 칸).
-  const live = rows.filter((r) => r.accountId !== null || r.name.trim() !== '' || r.text.trim() !== '');
-  const bad = live.filter((r) => { const m = amountOf(r); return m === null; });
+  // 아직 적은 적 없는 구획을 비워 두면 없는 줄로 본다 — 모든 구획이 따로 돈을 갖고 있지는 않다.
+  // 이미 있는 계좌는 비울 수 없다(비우면 그 잔고가 합에서 빠진다). 따로 없으면 0 을 적는다.
+  const live = rows.filter((r) => r.accountId !== null || r.text.trim() !== '');
+  const bad = live.filter((r) => amountOf(r) === null);
   const problem = bad.length > 0
-    ? `${bad.map((r) => r.name.trim() || '이름 없는 통장').join(' · ')}의 금액을 적어 주세요.`
-    : null;
+    ? `${bad.map((r) => r.label).join(' · ')}의 금액을 적어 주세요${bad.some((r) => r.accountId) ? ' (따로 없으면 0)' : ''}.`
+    : rows.length > 0 && live.length === 0 ? '잔고를 한 곳 이상 적어 주세요.' : null;
   const total = problem ? null : live.reduce((t, r) => t + (amountOf(r) ?? 0), 0);
 
   const toggleReflected = (id: string) => setReflected((cur) => {
@@ -153,14 +214,16 @@ export function useBalanceEditor(
     const now = new Date().toISOString();
     const currency = primary?.currency ?? DEFAULT_CURRENCY;
     const ids = live.map((r) => r.accountId ?? r.key);
+    const otherRow = live.find((r) => r.label === OTHER_BALANCE && !r.link);
+    const fallback = otherRow ? (otherRow.accountId ?? otherRow.key) : ids[0]!;
     /*
-      오늘 거래 중 "이미 잔고에 들어 있다" 고 고른 것을 통장에 나눠 담는다. 통장을 정한 거래는 그 통장에,
-      정하지 않은 거래는 첫 통장에 — 한 통장의 반영 목록에 있으면 그 통장의 것으로 판정된다(`balanceInclusion`).
-      여러 통장에 같은 id 를 넣지 않는다.
+      오늘 거래 중 "이미 잔고에 들어 있다" 고 고른 것을 계좌에 나눠 담는다. 계좌를 정한 거래는 그 계좌에,
+      정하지 않은 거래는 그 외 잔고에(없으면 첫 계좌에) — 한 계좌의 반영 목록에 있으면 그 계좌의 것으로 판정된다
+      (`balanceInclusion`). 여러 계좌에 같은 id 를 넣지 않는다.
     */
     const ownerOf = (e: Entry): string => {
       const own = e.money?.accountId;
-      return own && ids.includes(own) ? own : ids[0]!;
+      return own && ids.includes(own) ? own : fallback;
     };
     const chosen = candidates.filter((e) => reflected.has(e.id));
 
@@ -169,7 +232,8 @@ export function useBalanceEditor(
       const id = r.accountId ?? r.key;
       return {
         id,
-        name: r.name.trim() || prev?.name || (i === 0 ? '주계좌' : `통장 ${i + 1}`),
+        name: r.label,
+        link: r.link,
         balanceMinor: amountOf(r) ?? 0,
         currency: prev?.currency ?? currency,
         // 잔고를 고친 날·시각이 tide 계산의 기준점이다. 시각까지 남겨야
@@ -194,7 +258,7 @@ export function useBalanceEditor(
     // 이전 잔고가 없으면 정산할 것도 없다 — 첫 입력.
     if (accounts.length === 0) { saveAll(); return; }
 
-    // 편집에서 빠진 통장은 없다(이미 있는 통장은 줄을 뺄 수 없다). 새 총액은 줄의 합이다.
+    // 편집에서 빠진 계좌는 없다(모든 계좌가 줄이 되고, 이미 있는 계좌는 비울 수 없다). 새 총액은 줄의 합이다.
     const newTotal = total ?? 0;
     const multi = next.length > 1;
     const r = settle(accounts, entries, newTotal, today, coveredFrom, next);
@@ -241,7 +305,7 @@ export function useBalanceEditor(
               </ul>
             )}
             <p className="settle-diff">
-              {/* 통장이 여럿이면 정산의 기준은 총액이다. */}
+              {/* 잔고가 여럿이면 정산의 기준은 총액이다. */}
               {multi ? '새 총액' : '새로 적은'} <b className="num">₩ {formatAmount(newTotal)}</b>과
               <b className={'num ' + (r.diff < 0 ? 'minus' : r.diff > 0 ? 'plus' : '')}>
                 {' '}차이 {formatSigned(r.diff)}
@@ -258,7 +322,7 @@ export function useBalanceEditor(
 
   return {
     primary, accounts,
-    editing, rows, setRowText, setRowName, addRow, removeRow, total, problem,
+    editing, rows, setRowText, total, problem,
     start, cancel: () => setEditing(false), commit,
     candidates, reflected, toggleReflected, setAllReflected,
   };
@@ -321,11 +385,11 @@ function SettleGap({ settlement: r }: { settlement: Settlement }) {
 }
 
 /**
- * 잔고 입력칸. 통장이 하나면 지금처럼 금액 한 칸이고, '+ 통장 추가' 로 줄을 더하면 통장마다 이름 · 금액을 적고
- * 합계를 함께 보인다. Enter 는 다음 줄 금액으로, 마지막 줄이면 저장한다.
+ * 잔고 입력칸. 생활비 · 세이브가 없고 계좌가 하나면 지금처럼 금액 한 칸이고, 있으면 구획마다 한 줄(이름은 구획에서
+ * 온다 — 손으로 적지 않는다)과 그 외 잔고, 합계를 보인다. Enter 는 다음 줄 금액으로, 마지막 줄이면 저장한다.
  */
 export function BalanceInput({ editor, size = 'lg' }: { editor: BalanceEditor; size?: 'lg' | 'sm' }) {
-  // 오늘 실제 거래가 있거나 통장이 여럿이면 칸을 벗어나도 저장하지 않는다 — 목록을 누르거나 다음 칸으로
+  // 오늘 실제 거래가 있거나 줄이 여럿이면 칸을 벗어나도 저장하지 않는다 — 목록을 누르거나 다음 칸으로
   // 옮기는 순간 칸에서 벗어나기 때문이다. 저장 버튼으로 끝낸다.
   const withList = editor.candidates.length > 0;
   const multi = editor.rows.length > 1;
@@ -348,30 +412,32 @@ export function BalanceInput({ editor, size = 'lg' }: { editor: BalanceEditor; s
   return (
     <div className="bal-edit">
     {multi ? (
-      <div className="bal-rows" role="group" aria-label="통장별 잔고">
+      <div className="bal-rows" role="group" aria-label="구획별 잔고">
         {editor.rows.map((r, i) => (
-          <div className="bal-row" key={r.key}>
+          <div className={'bal-row' + (r.link ? '' : ' other')} key={r.key}>
+            <label className="bal-row-n" htmlFor={`bal-row-${r.key}`}>
+              <span className="bal-row-l">{r.label}</span>
+              {r.hint && <span className="bal-row-h">{r.hint}</span>}
+            </label>
             <input
-              className="mod-input bal-row-n" value={r.name} placeholder="통장 이름 (예: 세이브 통장)"
-              aria-label={`${i + 1}번째 통장 이름`} onChange={(e) => editor.setRowName(r.key, e.target.value)}
-            />
-            <input
+              id={`bal-row-${r.key}`}
               ref={(el) => { if (el) amountRefs.current.set(r.key, el); else amountRefs.current.delete(r.key); }}
-              className="bal-in num bal-row-a" type="text" inputMode="numeric" placeholder="0"
+              className="bal-in num bal-row-a" type="text" inputMode="numeric"
+              placeholder={r.accountId ? '0' : '없으면 비움'}
               autoFocus={i === 0}
-              aria-label={`${r.name.trim() || `${i + 1}번째 통장`} 잔고 금액`}
+              aria-label={`${r.label} 금액`}
               value={r.text} onChange={(e) => editor.setRowText(r.key, e.target.value)}
               onKeyDown={(e) => onAmountKey(e, i)}
             />
-            {r.accountId === null
-              ? <button type="button" className="bal-row-x" aria-label={`${r.name.trim() || '새 통장'} 줄 빼기`} onClick={() => editor.removeRow(r.key)}><Icon.X size={12} /></button>
-              : <span className="bal-row-x" aria-hidden="true" />}
           </div>
         ))}
         <p className="bal-total num" aria-live="polite">
           합계 <b aria-label={`잔고 합계 ${editor.total === null ? '없음' : `${formatAmount(editor.total)}원`}`}>
             {editor.total === null ? '—' : `₩ ${formatAmount(editor.total)}`}
           </b>
+        </p>
+        <p className="bal-rows-n">
+          구획마다 그 돈이 지금 얼마 있는지 적습니다. 확인 잔고는 합계이고, 생활비 예산 · 세이브 확보액은 바뀌지 않습니다.
         </p>
       </div>
     ) : (
@@ -383,23 +449,12 @@ export function BalanceInput({ editor, size = 'lg' }: { editor: BalanceEditor; s
           className="bal-in num" type="text" inputMode="numeric" autoFocus
           value={editor.rows[0]?.text ?? ''} onChange={(e) => { const r = editor.rows[0]; if (r) editor.setRowText(r.key, e.target.value); }}
           onKeyDown={(e) => onAmountKey(e, 0)}
-          onBlur={withList ? undefined : (e) => {
-            // 아래 '+ 통장 추가' 를 누르려고 칸을 벗어난 것이면 저장하지 않는다.
-            if ((e.relatedTarget as HTMLElement | null)?.dataset?.balAdd) return;
-            editor.commit();
-          }}
+          onBlur={withList ? undefined : () => editor.commit()}
           placeholder="0"
           aria-label="잔고 금액"
         />
       </div>
     )}
-    <button
-      type="button" className="bal-add" data-bal-add="1" onClick={editor.addRow}
-      // 누르는 순간 입력칸이 흐려지면(blur) 저장돼 버린다 — 일부 브라우저는 단추에 초점을 주지 않아 위의 검사로 못 막는다.
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      + 통장 추가{!multi && <span> — 세이브 · 생활비 통장처럼 나뉘어 있으면 따로 적고 합계는 자동으로</span>}
-    </button>
     {editor.problem && <p className="bal-err" role="alert">{editor.problem}</p>}
     {withList && (
       <fieldset className="bal-refl">
@@ -444,14 +499,14 @@ export function BalanceNote({ editor }: { editor: BalanceEditor }) {
       type="button" className="bal-note" onClick={editor.start}
       // 잔고를 고치는 자리는 여기 하나다. 카드의 큰 숫자(가용 한도)는 고치는 대상이 아니다.
       aria-label={editor.primary
-        ? `잔고 고치기 (${editor.accounts.length > 1 ? `통장 ${editor.accounts.length}개 · ` : ''}${editor.primary.asOf} 기준)`
+        ? `잔고 고치기 (${editor.accounts.length > 1 ? `구획 ${editor.accounts.length}곳 · ` : ''}${editor.primary.asOf} 기준)`
         : '잔고 고치기 (아직 적지 않음)'}
     >
       <Icon.Wallet size={12} />
       <span>
         {editor.primary
           ? (editor.accounts.length > 1
-            ? `통장 ${editor.accounts.length}개 · ${sameDay(editor.accounts) ? `${editor.primary.asOf} 기준` : '적은 날이 서로 다름'}`
+            ? `잔고 ${editor.accounts.length}곳 · ${sameDay(editor.accounts) ? `${editor.primary.asOf} 기준` : '적은 날이 서로 다름'}`
             : `잔고 ${editor.primary.asOf} 기준`)
           : '잔고를 적어 두세요'}
       </span>
@@ -460,7 +515,7 @@ export function BalanceNote({ editor }: { editor: BalanceEditor }) {
   );
 }
 
-/** 통장을 모두 같은 날 적었는가. 다르면 정산이 확정 차액을 내지 못한다 — 한 줄로 알린다. */
+/** 잔고를 모두 같은 날 적었는가. 다르면 정산이 확정 차액을 내지 못한다 — 한 줄로 알린다. */
 function sameDay(accounts: readonly Account[]): boolean {
   return accounts.every((a) => a.asOf === accounts[0]?.asOf);
 }

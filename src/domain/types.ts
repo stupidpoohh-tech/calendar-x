@@ -341,10 +341,18 @@ export interface Account {
    * 없으면 빈 목록이다 — 고르지 않은 거래를 "반영됐다" 고 넘겨짚지 않는다.
    */
   reflectedEntryIds?: string[];
+  /**
+   * 이 잔고가 가리키는 구획 — 생활비(`budget`) · 세이브(`reserve`) 하나. 잔고를 구획마다 적게 하는 줄의 짝이다.
+   * 없으면 '그 외 잔고'(구획에 묶이지 않은 돈). **계산에 쓰지 않는다** — 확인 잔고는 언제나 모든 계좌의 합이고,
+   * 생활비 예산 · 세이브 확보액은 각자 창에서 정한다. 예전 앱은 이 칸을 모르고 저장하면 떨어뜨린다(이름은 남는다).
+   */
+  link?: AccountLink | null;
   order: number;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface AccountLink { kind: 'budget' | 'reserve'; id: string }
 
 /** 대출 1건 = 1문서. 이전에는 배열 전체가 한 문서의 memo 에 들어갔다. (F-05) */
 export interface Debt {

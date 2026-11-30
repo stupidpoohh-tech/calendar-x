@@ -90,7 +90,8 @@ export function TideBar({
   collapsed, onToggleCollapsed, children, onOpenPockets, onOpenCards, headlineAmount = 'available',
 }: Props) {
   const today = todayISO;
-  const editor = useBalanceEditor(accounts, entries, onSaveAccount, tideFrom, todayISO);
+  const divisions = useMemo(() => ({ budgets, reserves, reserveUsage }), [budgets, reserves, reserveUsage]);
+  const editor = useBalanceEditor(accounts, entries, onSaveAccount, tideFrom, todayISO, divisions);
 
   // 통화가 섞이면 최소 단위가 달라 애초에 더할 수 없다. 숫자를 내지 않는다.
   const res = useMemo(

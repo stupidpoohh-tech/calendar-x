@@ -418,6 +418,13 @@ function checkAccountRaw(c: Collector, where: string, a: Raw): void {
   optStr(c, `${where}.checkedAt`, a.checkedAt, LIMITS.checkedAt);
   optInt(c, `${where}.order`, a.order);
   optStrArray(c, `${where}.reflectedEntryIds`, a.reflectedEntryIds, LIMITS.reflected);
+  // 구획 연결은 표시용이라 없어도 된다. 있으면 모양만 본다 — 없는 생활비 · 세이브를 가리켜도 받는다(그 외 잔고로 보인다).
+  if (a.link !== undefined && a.link !== null) {
+    const l = a.link as Raw;
+    if (typeof l !== 'object' || (l.kind !== 'budget' && l.kind !== 'reserve') || typeof l.id !== 'string' || l.id === '') {
+      c.add(`${where}.link`, `구획 연결의 모양이 아닙니다: ${describe(a.link)}`);
+    }
+  }
 }
 
 function checkDebtRaw(c: Collector, where: string, d: Raw): void {
