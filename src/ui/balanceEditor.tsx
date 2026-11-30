@@ -122,7 +122,7 @@ export function balanceRowsOf(
     }
     for (const r of activeReserves(divisions.reserves)) {
       const usedMinor = divisions.reserveUsage.get(r.id) ?? 0;
-      const hint = usedMinor > 0 || r.periodStart
+      const hint = usedMinor > 0 || r.periodStart || r.balanceAdjust?.minor
         ? `남음 ${formatAmount(reserveRemaining(r, divisions.reserveUsage))} / ${formatAmount(r.amountMinor)}`
         : `확보 ${formatAmount(r.amountMinor)}`;
       rows.push(rowFor({ kind: 'reserve', id: r.id }, r.name.trim() || '세이브', `세이브 · ${hint}`));

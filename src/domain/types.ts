@@ -394,8 +394,22 @@ export interface Budget {
    * 표시값이라 계산에 쓰지 않는다.
    */
   color?: ColorId | null;
+  /** 잔고 맞춤 — 화면용 파생 값이다. **저장하지 않는다**(`BalanceAdjust`). */
+  balanceAdjust?: BalanceAdjust | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * 잔고 맞춤. 잔고 편집에서 이 생활비 · 세이브 줄에 적은 금액이 **그 날의 남은 돈**이 되도록 총액에 더하는 값
+ * (`budget.ts` 의 `withBalanceAnchors`). 잔고가 확정값이라 장부(예산 − 쓴 돈)와의 차이(수수료 등)를 여기서 흡수한다.
+ * 구독한 문서에서 매번 다시 계산하는 값이라 저장 경로(`budgetToDoc` · `reserveToDoc`)에 없다.
+ */
+export interface BalanceAdjust {
+  /** 총액(예산 · 확보액)에 더할 금액. 음수면 장부보다 적게 있다. */
+  minor: number;
+  /** 잔고를 적은 날. 이 날부터 맞춘 금액을 쓴다 — 지난 날의 막대는 장부 그대로다. */
+  asOf: DateISO;
 }
 
 /**
@@ -437,6 +451,8 @@ export interface Reserve {
    * 보관 해제하면 같은 금액 · 같은 보호 설정으로 돌아온다.
    */
   archivedAt?: string | null;
+  /** 잔고 맞춤 — 화면용 파생 값이다. **저장하지 않는다**(`BalanceAdjust`). */
+  balanceAdjust?: BalanceAdjust | null;
   createdAt: string;
   updatedAt: string;
 }

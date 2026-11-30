@@ -27,7 +27,7 @@ import {
 } from '../domain/budget';
 import { COLORS } from '../domain/constants';
 import { fmtDayShort } from '../domain/date';
-import { formatAmount, minorToInput, parseAmountToMinor } from '../domain/money';
+import { formatAmount, formatSigned, minorToInput, parseAmountToMinor } from '../domain/money';
 import type { Account, Budget, Entry, Reserve } from '../domain/types';
 import { Icon } from './Icon';
 import { isComposingEnter } from './ime';
@@ -346,7 +346,8 @@ function BudgetRow({
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const chosen = loose.filter((e) => picked.has(e.id));
   const chosenSum = chosen.reduce((t, e) => t + Math.abs(e.money?.amountMinor ?? 0), 0);
-  const afterLink = budget.amountMinor - actualMinor - chosenSum;
+  // 총액 − 실제 − 고른 것. 잔고 맞춤이 있으면 그 총액(`budgetTotal`)으로 센다.
+  const afterLink = remainingMinor - overspentMinor - chosenSum;
   const toggle = (id: string) => setPicked((p) => {
     const n = new Set(p);
     if (n.has(id)) n.delete(id); else n.add(id);
@@ -370,6 +371,11 @@ function BudgetRow({
           */}
           <span className="bp-stats num">
             <span>실제 사용 <b>{formatAmount(actualMinor)}</b></span>
+            {budget.balanceAdjust && budget.balanceAdjust.minor !== 0 && (
+              <span title="잔고에 적은 금액과 장부(예산 − 쓴 돈)의 차이 — 남은 생활비는 잔고에 적은 금액을 따른다">
+                잔고 맞춤 <b>{formatSigned(budget.balanceAdjust.minor)}</b>
+              </span>
+            )}
             {overspentMinor > 0
               ? <span>남은 생활비 <b>0</b> · <b className="bp-over">초과 {formatAmount(overspentMinor)}</b></span>
               : <span>남은 생활비 <b>{formatAmount(remainingMinor)}</b></span>}
@@ -640,6 +646,11 @@ function ReserveRow({
           <p className="bp-stats num" aria-label={`${r.name} 확보 · 사용 · 남음`}>
             <span>확보 <b>{formatAmount(r.amountMinor)}</b></span>
             <span>사용 <b>{formatAmount(usedMinor)}</b></span>
+            {r.balanceAdjust && r.balanceAdjust.minor !== 0 && (
+              <span title="잔고에 적은 금액과 장부(확보 − 사용)의 차이 — 남음은 잔고에 적은 금액을 따른다">
+                잔고 맞춤 <b>{formatSigned(r.balanceAdjust.minor)}</b>
+              </span>
+            )}
             {over
               ? <span>남음 <b>0</b> · <b className="bp-over">초과 {formatAmount(-remainingMinor)}</b></span>
               : <span>남음 <b>{formatAmount(remainingMinor)}</b></span>}

@@ -321,7 +321,8 @@ export function TideBar({
                       <span className={locked ? undefined : 'tide-pk-off'}>
                         {period
                           ? (left < 0 ? `초과 ${formatAmount(-left)} / ${formatAmount(r.amountMinor)}` : `${formatAmount(left)} / ${formatAmount(r.amountMinor)}`)
-                          : used === 0 ? formatAmount(r.amountMinor)
+                          // 쓴 적이 없고 잔고 맞춤도 없으면 남음 = 확보액이다. 맞춤이 있으면 남음(잔고에 적은 금액)을 적는다.
+                          : used === 0 && !r.balanceAdjust?.minor ? formatAmount(r.amountMinor)
                             : left < 0 ? `초과 ${formatAmount(-left)}` : `남음 ${formatAmount(left)}`}
                       </span>
                     </>

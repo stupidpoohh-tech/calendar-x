@@ -61,6 +61,67 @@ import {
 } from './ledger';
 import type { Account, Budget, DateISO, Entry, Reserve, ReservePatch } from './types';
 
+/*
+  ── 잔고 맞춤 ──────────────────────────────────────────────────────
+
+  잔고 편집에서 생활비 · 세이브 줄에 적은 금액은 **확정값**이다(사용자 결정). 장부(예산 − 쓴 돈)와 다르면 — 수수료
+  처럼 적지 않은 작은 차이가 쌓인다 — 적은 금액을 그 날의 남은 돈으로 믿는다. 거래를 만들지 않고 총액에 차이를
+  더해 둔다(`balanceAdjust`).
+
+    맞춘 총액 = 적은 금액 + 이미 잔고에 들어간 현금 사용
+
+  그러면 그 날 남은 돈(맞춘 총액 − 잔고에 들어간 사용)이 적은 금액과 같고, 그 뒤에 쓴 돈만큼 줄어든다. 가용 한도에서
+  빠지는 몫도 적은 금액이라, 구획에 묶이지 않은 돈(그 외 잔고)이 곧 쓸 수 있는 돈이 된다. 카드 사용은 더하지 않는다 —
+  그 대금은 아직 통장에 있고 카드 미결제가 따로 지킨다.
+
+  지난 날의 생활비 막대는 장부 그대로다(`pocketSegments` 가 잔고를 적은 날부터만 쓴다). 지난 잔고는 남아 있지 않아
+  거슬러 다시 셀 재료가 없다. 다음에 잔고를 다시 적으면 그 날 기준으로 다시 맞춘다.
+*/
+
+/** 계산에 쓰는 생활비 총액 — 잔고 맞춤을 더한 값. `date` 가 잔고를 적은 날 앞이면 장부 총액이다. */
+export function budgetTotal(b: Pick<Budget, 'amountMinor' | 'balanceAdjust'>, date?: DateISO): number {
+  const a = b.balanceAdjust;
+  return a && (date === undefined || date >= a.asOf) ? b.amountMinor + a.minor : b.amountMinor;
+}
+
+/**
+ * 잔고 편집에서 생활비 · 세이브에 묶어 적은 계좌(`Account.link`)로 잔고 맞춤을 붙인다. 묶인 계좌가 없으면 그대로다.
+ *
+ * @param entries 생활비 지출을 찾을 목록(계산용 원본 ∪ 화면용 원본).
+ * @param reserveLinked 세이브에 연결된 거래 전량(`subscribeReserveLinkedEntries`).
+ * @param from 잔고가 말해 주는 마지막 날(`tide.unsettledAfter`). 예정을 잔고 안으로 보는 경계 — `reservedOn` 과 같다.
+ */
+export function withBalanceAnchors(
+  budgets: readonly Budget[], reserves: readonly Reserve[], accounts: readonly Account[],
+  entries: readonly Entry[], reserveLinked: readonly Entry[], from: DateISO,
+): { budgets: Budget[]; reserves: Reserve[] } {
+  const linkedTo = (kind: 'budget' | 'reserve', id: string) =>
+    accounts.find((a) => a.link?.kind === kind && a.link.id === id);
+  const inBalance = inBalanceOf(accounts, from);
+  const confirmed = confirmedSetOf(entries);
+  const outBudgets = budgets.map((b) => {
+    const a = linkedTo('budget', b.id);
+    // 기간 밖에 적은 잔고는 그 생활비의 남은 돈이라고 볼 수 없다(시작 전 · 끝난 뒤).
+    if (!a || a.asOf < b.startDate || a.asOf > b.endDate) return b.balanceAdjust ? { ...b, balanceAdjust: null } : b;
+    const settledCash = spendingIn(b, entries, confirmed)
+      .filter((e) => !coveredByCard(e) && inBalance(e)).reduce((t, e) => t + amt(e), 0);
+    return { ...b, balanceAdjust: { minor: a.balanceMinor + settledCash - b.amountMinor, asOf: a.asOf } };
+  });
+  const seen = new Set<string>();
+  const outReserves = reserves.map((r) => {
+    const a = linkedTo('reserve', r.id);
+    if (!a) return r.balanceAdjust ? { ...r, balanceAdjust: null } : r;
+    let settledCash = 0;
+    for (const e of reserveLinked) {
+      if (seen.has(`${r.id}:${e.id}`) || e.money?.reserveId !== r.id || !countsAsReserveUse(e) || coveredByCard(e)) continue;
+      seen.add(`${r.id}:${e.id}`);
+      if (balanceInclusion(e, accounts) === 'in') settledCash += amt(e);
+    }
+    return { ...r, balanceAdjust: { minor: a.balanceMinor + settledCash - r.amountMinor, asOf: a.asOf } };
+  });
+  return { budgets: outBudgets, reserves: outReserves };
+}
+
 /**
  * 이 지출이 그 예산에서 나가는가.
  *
@@ -296,7 +357,7 @@ export function pocketReserve(
 ): number {
   const spent = linked.reduce((t, e) => t + amt(e), 0);
   const settled = linked.filter((e) => coveredByCard(e) || inBalance(e)).reduce((t, e) => t + amt(e), 0);
-  return (ended ? spent : Math.max(budget.amountMinor, spent)) - settled;
+  return (ended ? spent : Math.max(budgetTotal(budget), spent)) - settled;
 }
 
 /** 실제 거래는 잔고 반영 여부로, 예정은 날짜로 가른다 — `reservedOn` 과 같은 판정. */
@@ -324,6 +385,7 @@ export function budgetState(
     ? cash.filter((e) => balanceInclusion(e, opts.accounts!) === 'in').reduce((t, e) => t + amt(e), 0)
     : 0;
   const ended = opts.today !== undefined && budgetEnded(budget, opts.today);
+  const total = budgetTotal(budget);
   return {
     budget,
     actualMinor,
@@ -332,10 +394,10 @@ export function budgetState(
     // 계좌를 모르면 반영 여부도 모른다. 둘 다 0 으로 두고 화면은 적지 않는다.
     unsettledMinor: opts.accounts ? cashMinor - settledMinor : 0,
     cardMinor,
-    remainingMinor: Math.max(0, budget.amountMinor - actualMinor),
-    overspentMinor: Math.max(0, actualMinor - budget.amountMinor),
-    remainingWithPlannedMinor: Math.max(0, budget.amountMinor - actualMinor - plannedMinor),
-    plannedOverMinor: Math.max(0, actualMinor + plannedMinor - budget.amountMinor),
+    remainingMinor: Math.max(0, total - actualMinor),
+    overspentMinor: Math.max(0, actualMinor - total),
+    remainingWithPlannedMinor: Math.max(0, total - actualMinor - plannedMinor),
+    plannedOverMinor: Math.max(0, actualMinor + plannedMinor - total),
     reservedMinor: pocketReserve(budget, linked, inBalance, ended),
     count: linked.length,
   };
@@ -505,8 +567,11 @@ export function reserveUsageOf(entries: readonly Entry[]): Map<string, number> {
 }
 
 /** 남은 금액 = 확보액 − 사용액. 음수면 그만큼 초과해 쓴 것이다. */
-export function reserveRemaining(r: Pick<Reserve, 'id' | 'amountMinor'>, usage: ReadonlyMap<string, number>): number {
-  return r.amountMinor - (usage.get(r.id) ?? 0);
+export function reserveRemaining(
+  r: Pick<Reserve, 'id' | 'amountMinor' | 'balanceAdjust'>, usage: ReadonlyMap<string, number>,
+): number {
+  // 잔고 맞춤(위)이 있으면 확보액에 그 차이를 더해 센다 — 잔고에 적은 금액이 남은 금액이 된다.
+  return r.amountMinor + (r.balanceAdjust?.minor ?? 0) - (usage.get(r.id) ?? 0);
 }
 
 /** 그 세이브에 걸린 거래 — 실제 · 예정 모두. 날짜 내림차순. 화면의 '연결된 거래' 목록이다. */
@@ -646,7 +711,7 @@ export function pocketSegments(
   const out: PocketSegment[] = [];
   let d = start;
   for (let i = 0; d <= end && i < SEGMENT_DAYS_MAX; i++, d = addDaysISO(d, 1)) {
-    const remainingMinor = budget.amountMinor - spentBy(d);
+    const remainingMinor = budgetTotal(budget, d) - spentBy(d);
     const past = d < today;
     const last = out[out.length - 1];
     if (last && last.remainingMinor === remainingMinor && last.past === past) last.end = d;
@@ -656,7 +721,7 @@ export function pocketSegments(
   // 너무 긴 기간 — 남은 날은 마지막 조각을 끝까지 늘리고 기간 끝의 숫자를 적는다.
   if (tail && tail.end < end) {
     tail.end = end;
-    tail.remainingMinor = budget.amountMinor - spentBy(end);
+    tail.remainingMinor = budgetTotal(budget, end) - spentBy(end);
     tail.past = end < today;
   }
   return out;

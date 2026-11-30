@@ -1,4 +1,5 @@
-import { reserveUsageOf } from '../domain/budget';
+import { reserveUsageOf, withBalanceAnchors } from '../domain/budget';
+import { unsettledAfter } from '../domain/tide';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeFirestoreError, isPermissionDenied } from '../data/errors';
 import { getFirebase } from '../data/firebase';
@@ -491,6 +492,16 @@ export function useStore(uid: string | null, cursorISO: string, todayISO: string
   // 세이브 사용액(P3). 연결된 거래 전량에서 센다 — 계산 창의 거래만 세면 창 밖의 지난 사용이 빠진다.
   const reserveUsage = useMemo(() => reserveUsageOf(reserveLinked), [reserveLinked]);
 
+  /*
+    잔고 맞춤. 잔고 편집에서 생활비 · 세이브 줄에 적은 금액을 그 날의 남은 돈으로 믿는다(`withBalanceAnchors`).
+    화면 · 계산이 모두 이 목록을 받으므로 카드 · 달력 · 확보 줄 · 생활비 창이 같은 숫자를 본다. 원본 문서는 그대로다.
+  */
+  const anchored = useMemo(
+    () => withBalanceAnchors(budgets, reserves, accounts, mergeById(tideEntries, entries), reserveLinked,
+      unsettledAfter(accounts, todayISO)),
+    [budgets, reserves, accounts, tideEntries, entries, reserveLinked, todayISO],
+  );
+
   const ledgerMeta = useMemo(
     () => combineFeeds([categoriesFeed, categoryBudgetsFeed, annualBudgetsFeed, ledgerFeed]),
     [categoriesFeed, categoryBudgetsFeed, annualBudgetsFeed, ledgerFeed],
@@ -501,7 +512,7 @@ export function useStore(uid: string | null, cursorISO: string, todayISO: string
 
   return {
     entries, tideEntries, tideMonths,
-    accounts, debts, pins, budgets, reserves, reserveLinked, reserveUsage, cards, cardLinked,
+    accounts, debts, pins, budgets: anchored.budgets, reserves: anchored.reserves, reserveLinked, reserveUsage, cards, cardLinked,
     categories, categoryBudgets, annualBudgets, ledger, ledgerMeta, ledgerNotes, ledgerNotesFeed,
     monthNotes, monthNotesFeed,
     display, calc, dashboardFeed: combineFeeds([display, recurringFeed]),
