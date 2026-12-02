@@ -220,8 +220,10 @@ describe('세이브 상세 — 확보 · 사용 · 남음 · 연결 거래', () 
     const row = screen.getByRole('button', { name: /^여행 남음/ });
     expect(row).toHaveAttribute('aria-expanded', 'true');
     expect(row.textContent).toContain('남음 180,000원 · 가용 한도에서 제외');
-    const stats = screen.getByLabelText('여행 확보 · 사용 · 남음');
-    expect(stats.textContent).toBe('확보 300,000사용 120,000남음 180,000');
+    // 기간이 없는 세이브는 접힌 줄이 남은 금액만 적으므로 여기서 확보액을 적는다.
+    // 예정은 목록에 줄로도 있지만 합계를 함께 적는다 — 사용 · 남음에는 들어가지 않는다.
+    const stats = screen.getByLabelText('여행 확보 · 사용 · 예정 · 남음');
+    expect(stats.textContent).toBe('확보 300,000사용 120,000예정 90,000남음 180,000');
 
     const list = screen.getByRole('list', { name: '여행 연결 거래' });
     expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual([
@@ -230,6 +232,29 @@ describe('세이브 상세 — 확보 · 사용 · 남음 · 연결 거래', () 
     expect(screen.getByRole('dialog').textContent).toContain('확정하면 사용으로 셉니다');
     fireEvent.click(within(list).getByRole('button', { name: /항공권/ }));
     expect(onEntryClick).toHaveBeenCalledWith(air);
+  });
+
+  it('기간 세이브는 확보액을 두 번 적지 않는다 — 줄 위에 이미 있다', () => {
+    const yearly = newReserve({
+      id: 'r1', name: '준비금', amountMinor: 2_000_000, periodStart: '2026-11-25', periodEnd: '2026-12-31',
+    });
+    const used = spend('케이크', 85_000, { reserveId: 'r1' }, '2026-11-30');
+    const plan = (id: string, amountMinor: number, date: string) => newEntry('money', {
+      id, title: id, startDate: date, money: newMoney({ amountMinor, reserveId: 'r1' }),
+    });
+    sheet([yearly], [used, plan('선물', 500_000, '2026-12-06'), plan('모임', 100_000, '2026-12-20')]);
+
+    expect(screen.getByRole('button', { name: /^준비금 .*쓸 수 있음/ }).textContent)
+      .toContain('1,915,000원 쓸 수 있음 / 2,000,000원 예산');
+    const stats = screen.getByLabelText('준비금 사용 · 예정 · 남음');
+    expect(stats.textContent).toBe('사용 85,000예정 600,000남음 1,915,000');
+    expect(stats.textContent).not.toContain('확보');
+  });
+
+  it('예정이 하나도 없으면 예정 칸을 적지 않는다', () => {
+    sheet([trip], [spend('항공권', 120_000, { reserveId: 'r1' })]);
+    const stats = screen.getByLabelText('여행 확보 · 사용 · 남음');
+    expect(stats.textContent).toBe('확보 300,000사용 120,000남음 180,000');
   });
 
   it('초과하면 남음 0 · 초과를 적고, 한도를 늘려 주지 않는다고 말한다', () => {

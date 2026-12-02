@@ -504,6 +504,23 @@ export function reserveUsageOf(entries: readonly Entry[]): Map<string, number> {
   return out;
 }
 
+/**
+ * 펼친 세이브의 **예정** 합계 — 목록에 '예정' 으로 적히는 줄의 합이다.
+ *
+ * 사용(`reserveUsageOf`)에도 남은 금액에도 들어가지 않는다 — 예정은 아직 쓴 돈이 아니고, 확정해야
+ * 사용으로 센다. 적어 두는 이유는 하나다: 줄이 여럿이면 얼마가 잡혀 있는지를 눈으로 더해야 했다.
+ */
+export function reservePlannedTotal(entries: readonly Entry[]): number {
+  const seen = new Set<string>();
+  let sum = 0;
+  for (const e of entries) {
+    if (seen.has(e.id) || e.money?.status === 'actual') continue;
+    seen.add(e.id);
+    sum += Math.abs(e.money?.amountMinor ?? 0);
+  }
+  return sum;
+}
+
 /** 남은 금액 = 확보액 − 사용액. 음수면 그만큼 초과해 쓴 것이다. */
 export function reserveRemaining(r: Pick<Reserve, 'id' | 'amountMinor'>, usage: ReadonlyMap<string, number>): number {
   return r.amountMinor - (usage.get(r.id) ?? 0);

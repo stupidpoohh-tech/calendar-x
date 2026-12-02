@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { entryFromDoc, entryToDoc } from '../data/converters';
 import {
   countsAsReserveUse, newReserve, protectedReserveTotal, reserveLinkable, reserveLinkedEntries,
-  reserveRemaining, reserveUsageOf, unlinkedSpendingFor, defaultPocketFor, newBudget,
+  reservePlannedTotal, reserveRemaining, reserveUsageOf, unlinkedSpendingFor, defaultPocketFor, newBudget,
 } from './budget';
 import { confirmOccurrence } from './confirm';
 import { newEntry, newMoney, setRecurrence } from './entry';
@@ -94,6 +94,22 @@ describe('F — 예정과 실제', () => {
     const p = plan('hotel', 200_000, LATER, { reserveId: TRAVEL });
     expect(countsAsReserveUse(p)).toBe(false);
     expect(reserveRemaining(travel, reserveUsageOf([p]))).toBe(300_000);
+  });
+
+  it('예정 합계는 따로 센다 — 사용 · 남은 금액은 그대로다', () => {
+    const linked = [
+      plan('hotel', 200_000, LATER, { reserveId: TRAVEL }),
+      plan('air', 150_000, LATER, { reserveId: TRAVEL }),
+      spend('food', 50_000, { reserveId: TRAVEL }),
+    ];
+    expect(reservePlannedTotal(linked)).toBe(350_000);
+    expect(reserveUsageOf(linked).get(TRAVEL)).toBe(50_000);
+    expect(reserveRemaining(travel, reserveUsageOf(linked))).toBe(250_000);
+    // 실제뿐이면 0 — 화면이 예정 칸을 적지 않는다.
+    expect(reservePlannedTotal([spend('food', 50_000, { reserveId: TRAVEL })])).toBe(0);
+    // 같은 문서가 두 번 와도 한 번만 센다.
+    const twice = plan('hotel', 200_000, LATER, { reserveId: TRAVEL });
+    expect(reservePlannedTotal([twice, twice])).toBe(200_000);
   });
 
   it('확정하면 실제 거래가 연결을 이어받아 한 번만 센다 — 확정을 지우면 돌아온다', () => {

@@ -23,7 +23,7 @@ export type PocketFocus =
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   activeReserves, archivedReserves, reservePeriodLabel, budgetEnded, budgetStates, newBudget, newReserve, reservedTotal,
-  reserveLinkedEntries, reserveProtects, reserveRemaining, spendingIn, unlinkedSpendingFor, type BudgetState,
+  reserveLinkedEntries, reservePlannedTotal, reserveProtects, reserveRemaining, spendingIn, unlinkedSpendingFor, type BudgetState,
 } from '../domain/budget';
 import { COLORS } from '../domain/constants';
 import { fmtDayShort } from '../domain/date';
@@ -597,6 +597,19 @@ function ReserveRow({
   const target = targetLine(r);
   const over = remainingMinor < 0;
   const period = reservePeriodLabel(r, todayISO);
+  /*
+    펼친 줄의 숫자.
+
+    **확보액은 줄 위에 이미 있을 때 다시 적지 않는다** — 기간 세이브는 접힌 줄이 '… / 확보액 예산'
+    으로 적으므로, 펼치면 같은 숫자가 두 번 보였다(사용자 지적). 기간이 없는 세이브는 접힌 줄이
+    남은 금액만 적으므로 여기서 확보액을 적는다.
+
+    **예정은 합계로 적는다.** 목록에 줄로는 보이지만 얼마가 잡혀 있는지는 눈으로 더해야 했다.
+    사용 · 남음에는 들어가지 않는다 — 확정해야 사용으로 센다(아래 안내 한 줄).
+  */
+  const plannedMinor = reservePlannedTotal(linked);
+  const statsLabel = [period ? null : '확보', '사용', plannedMinor > 0 ? '예정' : null, '남음']
+    .filter(Boolean).join(' · ');
   return (
     <div className="bp-i" data-focus={focusKey}>
       <div className="debt-i rv-i">
@@ -637,9 +650,10 @@ function ReserveRow({
       </div>
       {open && (
         <div className="rv-detail">
-          <p className="bp-stats num" aria-label={`${r.name} 확보 · 사용 · 남음`}>
-            <span>확보 <b>{formatAmount(r.amountMinor)}</b></span>
+          <p className="bp-stats num" aria-label={`${r.name} ${statsLabel}`}>
+            {!period && <span>확보 <b>{formatAmount(r.amountMinor)}</b></span>}
             <span>사용 <b>{formatAmount(usedMinor)}</b></span>
+            {plannedMinor > 0 && <span>예정 <b>{formatAmount(plannedMinor)}</b></span>}
             {over
               ? <span>남음 <b>0</b> · <b className="bp-over">초과 {formatAmount(-remainingMinor)}</b></span>
               : <span>남음 <b>{formatAmount(remainingMinor)}</b></span>}
