@@ -9,7 +9,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newEntry, newMoney } from '../domain/entry';
-import type { Account, Entry } from '../domain/types';
+import type { Account, Budget, Entry, Reserve } from '../domain/types';
 import { CALC_ERROR, CALC_LOADING, CALC_READY, CALC_UNCONFIRMED, type CalcState } from './calcState';
 import { DialogHost } from './Dialog';
 import { TideBar } from './TideBar';
@@ -31,7 +31,7 @@ const expense = (amountMinor: number, startDate: string, title: string): Entry =
 
 function mount(props: {
   todayISO: string; accounts: Account[]; entries: Entry[]; tideFrom?: string | null;
-  onSaveAccount: (a: Account) => void;
+  onSaveAccount: (a: Account) => void; budgets?: Budget[]; reserves?: Reserve[];
 }) {
   return render(
     <DialogHost>
@@ -40,6 +40,8 @@ function mount(props: {
         accounts={props.accounts}
         entries={props.entries}
         tideFrom={props.tideFrom}
+        budgets={props.budgets}
+        reserves={props.reserves}
         hasBalance
         onSaveAccount={props.onSaveAccount}
         collapsed={false}
@@ -229,31 +231,29 @@ describe('계좌가 여럿일 때', () => {
       checkedAt: '2026-09-01T10:00:00+09:00' }),
   ];
 
-  it('어느 계좌를 고치는지 고르게 한다', () => {
+  it('계좌마다 줄이 있고 합계를 보여 준다 — 첫 계좌는 그 외 잔고, 나머지는 이름 그대로', () => {
     mount({ todayISO: '2026-09-10', accounts: two(), entries: [], tideFrom: '2026-09-01',
       onSaveAccount: () => {} });
 
     fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
-    const pick = screen.getByLabelText('고칠 계좌') as HTMLSelectElement;
-    expect([...pick.options].map((o) => o.textContent)).toEqual(['주계좌', '비상금']);
-    // 처음에는 첫 계좌, 금액칸도 그 계좌의 값이다.
-    expect(pick.value).toBe('a1');
-    expect((screen.getByLabelText('잔고 금액') as HTMLInputElement).value).toBe('600000');
+    const group = screen.getByRole('group', { name: '구획별 잔고' });
+    expect(within(group).queryByRole('textbox', { name: /이름/ })).toBeNull(); // 이름을 손으로 적지 않는다
+    expect((within(group).getByLabelText('그 외 잔고 금액') as HTMLInputElement).value).toBe('600000');
+    expect((within(group).getByLabelText('비상금 금액') as HTMLInputElement).value).toBe('400000');
+    expect(within(group).getByLabelText('잔고 합계 1,000,000원')).toBeInTheDocument();
 
-    fireEvent.change(pick, { target: { value: 'a2' } });
-    expect((screen.getByLabelText('잔고 금액') as HTMLInputElement).value).toBe('400000');
+    fireEvent.change(within(group).getByLabelText('비상금 금액'), { target: { value: '250000' } });
+    expect(within(group).getByLabelText('잔고 합계 850,000원')).toBeInTheDocument();
   });
 
-  it('고른 계좌의 잔고만 바뀐다 — 합계를 그 계좌에 몰아 넣지 않는다', async () => {
+  it('저장하면 통장마다 제 금액이 같은 날로 적히고, 정산은 새 총액으로 한다', async () => {
     const saved: Account[] = [];
     mount({ todayISO: '2026-09-10', accounts: two(), entries: [expense(100_000, '2026-09-05', '월세')],
       tideFrom: '2026-09-01', onSaveAccount: (a) => saved.push(a) });
 
     fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
-    fireEvent.change(screen.getByLabelText('고칠 계좌'), { target: { value: 'a2' } });
-    const input = screen.getByLabelText('잔고 금액');
-    fireEvent.change(input, { target: { value: '250000' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(screen.getByLabelText('비상금 금액'), { target: { value: '250000' } });
+    fireEvent.keyDown(screen.getByLabelText('그 외 잔고 금액'), { key: 'Enter' }); // 마지막 줄의 Enter 가 저장이다
 
     // 총액 1,000,000 − 월세 100,000 = 900,000 이 예정. 새 총액은 600,000 + 250,000.
     await screen.findByText('잔고 정산');
@@ -263,13 +263,24 @@ describe('계좌가 여럿일 때', () => {
     expect(dlg.textContent).toContain('−50,000');
 
     fireEvent.click(screen.getByRole('button', { name: '이 금액으로 정산' }));
-    await waitFor(() => expect(saved).toHaveLength(1));
-    expect(saved[0]?.id).toBe('a2');
-    expect(saved[0]?.name).toBe('비상금');
-    expect(saved[0]?.balanceMinor).toBe(250_000);
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved.map((a) => [a.id, a.name, a.balanceMinor, a.asOf, a.link ?? null])).toEqual([
+      ['a2', '비상금', 250_000, '2026-09-10', null],
+      ['a1', '그 외 잔고', 600_000, '2026-09-10', null],
+    ]);
   });
 
-  it('기준일이 다르면 확정 차액 대신 왜인지 말한다', async () => {
+  it('첫 줄의 Enter 는 다음 통장 금액으로 옮긴다 — 저장하지 않는다', () => {
+    const saved: Account[] = [];
+    mount({ todayISO: '2026-09-10', accounts: two(), entries: [], tideFrom: '2026-09-01',
+      onSaveAccount: (a) => saved.push(a) });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    fireEvent.keyDown(screen.getByLabelText('비상금 금액'), { key: 'Enter' });
+    expect(document.activeElement).toBe(screen.getByLabelText('그 외 잔고 금액'));
+    expect(saved).toHaveLength(0);
+  });
+
+  it('기준일이 다르면 확정 차액 대신 왜인지 말하고, 저장하면 모든 통장을 같은 날로 맞춘다', async () => {
     const saved: Account[] = [];
     const mixed = [
       account({ id: 'a1', name: '주계좌', balanceMinor: 600_000, asOf: '2026-09-01',
@@ -280,17 +291,103 @@ describe('계좌가 여럿일 때', () => {
     mount({ todayISO: '2026-09-10', accounts: mixed, entries: [], tideFrom: '2026-09-01',
       onSaveAccount: (a) => saved.push(a) });
 
-    editBalance('700000');
+    expect(screen.getByText(/잔고 2곳 · 적은 날이 서로 다름/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    const input = screen.getByLabelText('그 외 잔고 금액');
+    fireEvent.change(input, { target: { value: '700000' } });
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
     await screen.findByText('정산 금액을 확정할 수 없습니다');
     const dlg = document.querySelector('.dlg')!;
     expect(dlg.textContent).toContain('마지막으로 적은 날이 다릅니다');
-    expect(dlg.textContent).toContain('같은 날 함께');
     expect(dlg.textContent).not.toContain('차이');
 
     fireEvent.click(screen.getByRole('button', { name: '잔고만 바꾸기' }));
-    await waitFor(() => expect(saved).toHaveLength(1));
-    expect(saved[0]?.id).toBe('a1');
-    expect(saved[0]?.balanceMinor).toBe(700_000);
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved.map((a) => [a.id, a.balanceMinor, a.asOf])).toEqual([
+      ['a2', 400_000, '2026-09-10'], ['a1', 700_000, '2026-09-10'],
+    ]);
+  });
+});
+
+describe('구획마다 잔고 적기', () => {
+  const budget = (over: Partial<Budget> = {}): Budget => ({
+    id: 'b1', name: '꿀단지', startDate: '2026-09-01', endDate: '2026-09-30', amountMinor: 300_000,
+    currency: 'KRW', color: null, createdAt: '', updatedAt: '', ...over,
+  } as Budget);
+  const reserve = (over: Partial<Reserve> = {}): Reserve => ({
+    id: 'r1', name: '세이브', amountMinor: 200_000, currency: 'KRW', protected: true,
+    targetMinor: null, targetDate: null, archivedAt: null, periodStart: null, periodEnd: null,
+    createdAt: '', updatedAt: '', ...over,
+  } as Reserve);
+
+  it('생활비 · 세이브가 줄이 되고 그 외 잔고가 맨 아래 — 이름을 적지 않는다', () => {
+    mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01',
+      onSaveAccount: () => {}, budgets: [budget(), budget({ id: 'b0', name: '지난 생활비', startDate: '2026-08-01', endDate: '2026-08-31' })],
+      reserves: [reserve(), reserve({ id: 'r9', name: '보관함', archivedAt: '2026-09-01T00:00:00Z' })] });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    const group = screen.getByRole('group', { name: '구획별 잔고' });
+    // 끝난 생활비 · 보관한 세이브는 줄이 없다.
+    expect(within(group).getAllByRole('textbox').map((el) => el.getAttribute('aria-label')))
+      .toEqual(['꿀단지 금액', '세이브 금액', '그 외 잔고 금액']);
+    expect(group.textContent).toContain('생활비 · 남음 300,000');
+    expect(group.textContent).toContain('세이브 · 확보 200,000');
+    expect((within(group).getByLabelText('꿀단지 금액') as HTMLInputElement).value).toBe('');
+    expect((within(group).getByLabelText('그 외 잔고 금액') as HTMLInputElement).value).toBe('1000000');
+  });
+
+  it('적은 구획은 그 구획에 묶인 잔고로 저장되고, 비워 둔 구획은 만들지 않는다', async () => {
+    const saved: Account[] = [];
+    mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01',
+      onSaveAccount: (a) => saved.push(a), budgets: [budget()], reserves: [reserve()] });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    fireEvent.change(screen.getByLabelText('꿀단지 금액'), { target: { value: '250000' } });
+    fireEvent.change(screen.getByLabelText('그 외 잔고 금액'), { target: { value: '750000' } });
+    expect(screen.getByLabelText('잔고 합계 1,000,000원')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+
+    // 총액이 그대로이고 그 사이 예정도 없으니 조용히 저장된다.
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[0]).toMatchObject({ name: '꿀단지', balanceMinor: 250_000, link: { kind: 'budget', id: 'b1' }, asOf: '2026-09-10', order: 0 });
+    expect(saved[1]).toMatchObject({ id: 'a1', name: '그 외 잔고', balanceMinor: 750_000, link: null, order: 1 });
+  });
+
+  it('다시 열면 묶인 잔고가 그 구획 줄에 채워져 있다. 이미 있는 잔고를 비우면 저장하지 않는다', () => {
+    const saved: Account[] = [];
+    mount({ todayISO: '2026-09-10', tideFrom: '2026-09-01', entries: [], onSaveAccount: (a) => saved.push(a),
+      accounts: [
+        account({ id: 'x1', name: '옛 이름', balanceMinor: 150_000, link: { kind: 'reserve', id: 'r1' } }),
+        account({ id: 'a1', balanceMinor: 850_000, order: 1 }),
+      ],
+      budgets: [budget()], reserves: [reserve({ name: '준비금' })] });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    expect((screen.getByLabelText('준비금 금액') as HTMLInputElement).value).toBe('150000');
+    fireEvent.change(screen.getByLabelText('준비금 금액'), { target: { value: '' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('준비금의 금액을 적어 주세요 (따로 없으면 0)');
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(saved).toHaveLength(0);
+  });
+
+  it('금액에 숫자가 아닌 글자가 섞이면 저장하지 않고 짚는다 — 글자를 버리고 읽지 않는다', () => {
+    const saved: Account[] = [];
+    mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01',
+      onSaveAccount: (a) => saved.push(a), budgets: [budget()] });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    fireEvent.change(screen.getByLabelText('꿀단지 금액'), { target: { value: '465400S' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('꿀단지의 금액에 숫자가 아닌 글자가 있습니다 (465400S)');
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    expect(screen.getByLabelText('잔고 합계 없음')).toBeInTheDocument();
+    // 쉼표 · ₩ · 원은 받는다.
+    fireEvent.change(screen.getByLabelText('꿀단지 금액'), { target: { value: '₩ 465,400원' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText('잔고 합계 1,465,400원')).toBeInTheDocument();
+    expect(saved).toHaveLength(0);
+  });
+
+  it('구획이 없고 계좌가 하나면 지금처럼 금액 한 칸이다', () => {
+    mount({ todayISO: '2026-09-10', accounts: [account()], entries: [], tideFrom: '2026-09-01', onSaveAccount: () => {} });
+    fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
+    expect(screen.queryByRole('group', { name: '구획별 잔고' })).toBeNull();
+    expect(screen.getByLabelText('잔고 금액')).toBeInTheDocument();
   });
 });
 
@@ -326,7 +423,7 @@ describe('통화가 섞였을 때', () => {
       tideFrom: '2026-09-01',
       onSaveAccount: () => {},
     });
-    expect(screen.getByText(/원화 2026-09-01 기준/)).toBeTruthy();
+    expect(screen.getByText(/잔고 2곳 · 2026-09-01 기준/)).toBeTruthy();
   });
 });
 
@@ -428,7 +525,8 @@ describe('오늘 거래 — 잔고에 이미 빠져 있는 것 고르기', () =>
     expect(screen.getByRole('checkbox', { name: /커피/ })).toBeChecked();
   });
 
-  it('다른 계좌로 정한 거래는 이 계좌 목록에 없다', () => {
+  it('계좌를 정한 거래는 그 계좌의 반영 목록에, 정하지 않은 거래는 그 외 잔고에 담는다', async () => {
+    const saved: Account[] = [];
     const other = newEntry('money', {
       id: 'c3', title: '택시', startDate: '2026-09-10',
       money: newMoney({ status: 'actual', amountMinor: 9_000, accountId: 'a2' }),
@@ -440,10 +538,16 @@ describe('오늘 거래 — 잔고에 이미 빠져 있는 것 고르기', () =>
         account({ id: 'a2', name: '부계좌', asOf: '2026-09-10', checkedAt: '2026-09-10T08:00:00+09:00' }),
       ],
       entries: [coffee, other],
-      onSaveAccount: () => {},
+      onSaveAccount: (a) => saved.push(a),
     });
     fireEvent.click(screen.getByLabelText(/^잔고 고치기/));
-    expect(screen.getByRole('checkbox', { name: /커피/ })).toBeInTheDocument();
-    expect(screen.queryByRole('checkbox', { name: /택시/ })).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: /커피/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /택시/ }));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    // 두 거래가 이미 잔고에 들어 있다고 고르면, 잔고를 그대로 둔 만큼 예정보다 남은 것으로 정산된다.
+    fireEvent.click(await screen.findByRole('button', { name: '이 금액으로 정산' }));
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved.find((a) => a.id === 'a1')?.reflectedEntryIds).toEqual([coffee.id]);
+    expect(saved.find((a) => a.id === 'a2')?.reflectedEntryIds).toEqual(['c3']);
   });
 });

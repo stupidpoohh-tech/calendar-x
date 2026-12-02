@@ -140,6 +140,19 @@ it('newMoney 로 만든 실제 거래도 저장 형태가 온전하다', () => {
   expect(entryToDoc(e).money).toMatchObject({ status: 'actual', plannedRef: null });
 });
 
+describe('account — 구획 연결(link)', () => {
+  const base = { name: '꿀단지', balanceMinor: 1000, currency: 'KRW', asOf: '2026-09-01', order: 0 };
+  it('왕복한다. 없거나 모르는 모양이면 연결 없음 — 금액은 그대로다', () => {
+    const a = accountFromDoc('a1', { ...base, link: { kind: 'budget', id: 'b1' } });
+    expect(a.link).toEqual({ kind: 'budget', id: 'b1' });
+    expect(accountFromDoc('a1', accountToDoc(a)).link).toEqual({ kind: 'budget', id: 'b1' });
+    expect(accountFromDoc('a1', base).link).toBeNull();
+    const odd = accountFromDoc('a1', { ...base, link: { kind: 'loan', id: 'x' } });
+    expect(odd.link).toBeNull();
+    expect(odd.balanceMinor).toBe(1000);
+  });
+});
+
 describe('entry — 생활비 외 지출(outsidePocket)', () => {
   const mk = (extra: Record<string, unknown>) => legacyMoneyDoc({ money: { type: 'expense', amountMinor: 1, currency: 'KRW', linkedEntryId: null, ...extra } });
   it('없던 문서는 미결정(false), 켠 값은 그대로 오간다', () => {

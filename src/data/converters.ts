@@ -10,7 +10,7 @@ import { MONEY_FLOWS, moneyFlowOf, moneyStatusOf } from '../domain/ledger';
 import { clampSettleDay } from '../domain/period';
 import { MONTH_NOS } from '../domain/annualBudget';
 import type {
-  AnnualBudget, MonthNo, Account, Budget, Card, Category, CategoryBudget, ColorId, DateISO, Debt, Entry, EntryKind, LedgerNote, LedgerSettings, MonthNote,
+  AnnualBudget, MonthNo, Account, AccountLink, Budget, Card, Category, CategoryBudget, ColorId, DateISO, Debt, Entry, EntryKind, LedgerNote, LedgerSettings, MonthNote,
   MoneyFields, MoneyFlow, MoneyType, Pin, PlannedRef, Reserve, ReservePatch,
   RecoveryFields, RecoveryOption, RecoveryRule, RecoveryWindowId,
   Recurrence, RepeatFreq, TaskStatus,
@@ -355,10 +355,19 @@ export function accountFromDoc(id: string, raw: Raw): Account {
     asOf,
     checkedAt,
     reflectedEntryIds: strArr(raw.reflectedEntryIds),
+    link: accountLinkFrom(raw.link),
     order: num(raw.order, 0),
     createdAt: str(raw.createdAt),
     updatedAt: str(raw.updatedAt),
   };
+}
+
+/** 모르는 모양은 '연결 없음' 으로 읽는다 — 이름 · 금액은 그대로라 잔고 숫자가 바뀌지 않는다. */
+function accountLinkFrom(v: unknown): AccountLink | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Raw;
+  if ((o.kind !== 'budget' && o.kind !== 'reserve') || typeof o.id !== 'string' || o.id === '') return null;
+  return { kind: o.kind, id: o.id };
 }
 
 export function accountToDoc(a: Account): Raw {
@@ -368,6 +377,7 @@ export function accountToDoc(a: Account): Raw {
     // 같은 날 실제 거래 중 이 잔고에 들어 있는 것. 예전 앱은 이 값을 모르므로 같은
     // 이유로 판 번호를 붙인다 — 예전 앱이 잔고를 다시 적으면서 이 목록을 지우지 못하게.
     reflectedEntryIds: a.reflectedEntryIds ?? [],
+    link: a.link ? { kind: a.link.kind, id: a.link.id } : null,
     schema: LEDGER_SCHEMA,
     createdAt: a.createdAt, updatedAt: a.updatedAt,
   };
